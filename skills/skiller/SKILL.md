@@ -1,6 +1,6 @@
 ---
 name: skiller
-description: Manages agent skills with the `skiller` CLI. It searches registries (skills.sh, GitHub, community registry), installs skills into the agentic workspace, organises them into nested groups, and applies groups to a project's .claude/skills/. Use when the user wants to find, install, update, group, remove or inspect agent skills, set up skills for a project, or mentions skiller, the agentic workspace, or $AGENTIC_WORKSPACE.
+description: Manages agent skills with the `skiller` CLI. It searches registries (skills.sh, GitHub, community registry), installs skills from GitHub, GitLab, Forgejo/Gitea or any git host into the agentic workspace, organises them into nested groups, applies groups to a project's .claude/skills/, shares a project's skills with a team through .agents/skills.json, and updates or rolls back skills. Use when the user wants to find, install, update, roll back, group, remove or inspect agent skills, set up or share skills for a project, or mentions skiller, the agentic workspace, .agents/skills.json or $AGENTIC_WORKSPACE.
 ---
 
 # skiller
@@ -17,14 +17,15 @@ Override it with `--workspace <path>` if needed.
 ```
 $AGENTIC_WORKSPACE/
 ├── .skiller/{config,lock,last-search}.json
-├── downloads/github.com/<owner>/<repo>/   git clones (tool-owned cache)
+├── downloads/<host>/<owner>/<repo>/       git clones (tool-owned cache)
 ├── installs/<name>                        flat list of all skills
 └── skills/<group>/[<subgroup>/]<name>     the user's groups, symlinks only
 ```
 
 - **downloads/** belongs to the tool. Never edit it: `sync --update` runs `git reset --hard`.
-- **installs/** is flat. A name can exist only once (use `--as <name>@<owner>` on collisions).
-  An entry links into a clone (origin `git`) or is a real directory (origin `local`, created by `adopt`).
+  Skills from one repo share a clone and one commit, so they update and roll back together.
+- **installs/** is flat, one entry per name (`--as <name>@<owner>` on collisions). `adopt`
+  creates real directories there (origin `local`): their only copy, so `remove --prune` loses them.
 - **skills/** belongs to the user. Groups can be nested, and one skill can be in many groups.
 
 ## Common tasks
@@ -33,12 +34,13 @@ $AGENTIC_WORKSPACE/
 
 ```sh
 skiller search <query>                 # numbered results with licence
-skiller info <owner/repo/skill-id>     # preview before installing
+skiller info <ref>                     # preview before installing
 skiller add <number|ref> --group <group>
 ```
 
 Show the search results to the user and let them choose. Do not pick one yourself.
 Mention any `⚠ licence?` marker, since it matters for customer projects.
+Skills on other hosts (GitLab, Forgejo, …) are added by URL; search doesn't find them.
 
 **Organise groups**
 
@@ -53,33 +55,46 @@ skiller list --groups
 
 ```sh
 skiller apply <group…> --dry-run       # always first, show the result
-skiller apply <group…>                 # links flat into .claude/skills/
+skiller apply <group…>                 # absolute links, flat into .claude/skills/
 ```
 
-`--clean` removes existing symlinks in `.claude/skills/` first. It never removes real
-directories. `apply` adds `.claude/` to `.gitignore` unless `--no-gitignore` is passed.
+`--clean` removes existing symlinks first, never real directories. `apply` lists its links
+in a `# >>> skiller` block in `.gitignore`; `--no-gitignore` leaves the file alone.
 
-**Keep the workspace healthy**
+**Share a project's skills with the team** (manifest `.agents/skills.json`, checked in)
 
 ```sh
-skiller doctor                         # read-only check
-skiller sync                           # restore the locked state
-skiller sync --update                  # move all skills to the latest commit
+skiller apply <group…> --pin           # record source + commit; links stay local
+skiller apply <group…> --vendor        # copy into .agents/skills/<name>/, checked in
+skiller install                        # after git clone: restore pinned skills
 ```
+
+`--pin` also writes `scripts/install-skills.sh` for people without skiller.
+
+**Update and repair**
+
+```sh
+skiller doctor [--project <dir>]       # read-only; also checks the project manifest
+skiller sync                           # restore the locked commits and links
+skiller sync --update                  # move all skills to the latest commit
+skiller add <ref> --update             # update one repo's clone
+skiller rollback <name>                # undo the last update (one step; twice = redo)
+```
+
+Applied projects follow updates without a new `apply`, because links point at `installs/`.
 
 ## Rules
 
 - Run `--dry-run` before `apply` and `adopt`, and get the user's confirmation before the real run.
-- Get the user's confirmation before `remove`, `remove --prune` and `sync --update`.
-  `remove --prune` deletes `local` skills for good, because `installs/` holds their only copy.
-- Use `doctor` to diagnose problems. Repairs happen through `sync`, never through manual
-  symlink surgery in the workspace.
-- `add` only accepts github.com references. Other hosts (e.g. Codeberg) fail with
-  `unsupportedHost`. Bring such skills into the workspace by cloning or copying them into
-  `skills/<group>/` and then running `skiller adopt`.
-- `owner/repo` without a skill ID installs **all** skills in the repo. Ask the user first
-  if they only want one.
+- Get the user's confirmation before `remove`, `remove --prune`, `sync --update`,
+  `install --checkout` (moves a shared clone for every project) and `apply --pin`/`--vendor`
+  (writes checked-in files). In customer repos, prefer `--no-gitignore` plus
+  `.git/info/exclude` unless the user wants the change committed.
+- `--vendor` redistributes third-party code in the project repo. Never pass
+  `--allow-unknown-licence` without the user's explicit decision.
+- Diagnose with `doctor`, repair with `sync`, never by hand in the workspace.
+- `owner/repo` without a skill ID installs **all** skills in the repo. Ask the user first.
 - To work on skiller itself, use a throwaway workspace (`skiller init /tmp/ws`, `--workspace /tmp/ws`).
 
-See [references/commands.md](references/commands.md) for all commands, options and
-reference formats.
+All commands, options, reference formats, the manifest format and doctor findings:
+[references/commands.md](references/commands.md).

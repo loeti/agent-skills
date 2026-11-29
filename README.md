@@ -29,7 +29,7 @@ Installing and grouping is done with [skiller](../skiller) (see `skills/skiller`
 
 | Skill | Purpose |
 |---|---|
-| [skiller](skills/skiller) | Find, install, group and apply agent skills with the `skiller` CLI |
+| [skiller](skills/skiller) | Find, install, group, apply, share and update agent skills with the `skiller` CLI |
 | [asylum-credentials](skills/asylum-credentials) | GitHub access in Asylum containers via a customer- or project-scoped PAT in `GH_TOKEN`, set up with `lw` |
 | [asylum-xcode](skills/asylum-xcode) | Build and run iOS apps in the host Simulator from Asylum via XcodeBuildMCP |
 | [proton-pass-cli](skills/proton-pass-cli) | Use Proton Pass secrets as an agent via `pass-cli` without exposing them |
