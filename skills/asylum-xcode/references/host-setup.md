@@ -1,59 +1,69 @@
 # Host setup
 
-Flow: agent in container → `http://host.docker.internal:8765/mcp` → `mcp-proxy` on host (`127.0.0.1`) → `xcodebuildmcp mcp` (stdio) → Xcode/Simulator.
+Flow: Claude in the container → `asylum-mcp <name>` (stdio) → Asylum's host broker →
+server process on the host, started in the project directory for as long as the MCP
+connection lasts → Xcode/Simulator. No proxy, no open port.
 
 ## Once: install
 
-```sh
-brew install xcodebuildmcp   # check that `which -a xcodebuildmcp` has no older npm copy first
+XcodeBuildMCP (`brew install xcodebuildmcp`; check `which -a xcodebuildmcp` for an older npm
+copy), xcsift (`brew install xcsift`) and Cupertino, all under `/opt/homebrew/bin`.
+
+## Once: servers in `~/.asylum/config.yaml`
+
+Host MCP servers are read only from this file, never from a project's `.asylum` or
+`.asylum.local`, so an agent can't add or widen them.
+
+```yaml
+kits:
+  host-mcp:
+    servers:
+      xcodebuild:
+        command: ["/opt/homebrew/bin/xcsift", "mcp", "--", "/opt/homebrew/bin/xcodebuildmcp", "mcp"]
+        env: {XCODEBUILDMCP_SENTRY_DISABLED: "true"}
+        projects: ["/Volumes/Code/…/my-app"]
+      cupertino:
+        command: ["/opt/homebrew/bin/cupertino", "serve"]
+        projects: ["/Volumes/Code/…/my-app"]
 ```
 
-`uvx` fetches `mcp-proxy` on first use.
+- Absolute paths, also after `--`: xcsift starts XcodeBuildMCP itself, and the broker's
+  `PATH` is not guaranteed. `env` is passed on to the child.
+- xcsift passes the protocol through and adds `xcsift_parse_build_log`, which reads a build
+  log by host path and returns errors with file:line, test counts and warnings.
+- `projects` is the allowlist. A project must be listed for each server it may use.
+- Asylum passes the servers to Claude at launch (`--mcp-config`). After a change, start a
+  new session.
 
-## Per project: config
+## Per project: workflows
 
 ```sh
 mkdir -p .xcodebuildmcp
 cat > .xcodebuildmcp/config.yaml <<'EOF'
-enabledWorkflows: ["simulator", "ui-automation"]
+enabledWorkflows: ["simulator", "ui-automation"]   # app; a Swift package: ["swift-package"]
 sentryDisabled: true
 EOF
 echo ".xcodebuildmcp/" >> .git/info/exclude   # keep it out of the repo without touching .gitignore
 ```
 
-Default without config is `["simulator"]` only. Names are `XCODEBUILDMCP_*` and `.xcodebuildmcp/` as of 2.7.0; the project was renamed MobileBuildMCP, so later versions may use `MOBILEBUILDMCP_*`.
-
-## Per session: proxy
-
-From the project directory, in its own terminal, only while needed:
-
-```sh
-XCODEBUILDMCP_SENTRY_DISABLED=true \
-  uvx mcp-proxy --host 127.0.0.1 --port 8765 --pass-environment -- xcodebuildmcp mcp
-```
-
-Alternative where installed: `xcodebuildmcp-proxy [project-dir]` (`/Volumes/Tools/bin`) wraps the same command, checks that the port is free and warns if the config is missing. Other port: `PORT=8767 xcodebuildmcp-proxy`.
-
-Cupertino (Apple docs, read-only): `cupertino-proxy` (same script, port 8766, any directory). Low risk, so it can keep running.
-
-## Per project: register the MCP server
-
-With the proxy running, from the project directory on the host, before starting Claude (a server added during a session only loads in the next one):
-
-```sh
-asylum run claude mcp add --transport http --scope local xcodebuild http://host.docker.internal:8765/mcp
-asylum run claude mcp add --transport http --scope local cupertino http://host.docker.internal:8766/mcp
-asylum run claude mcp list   # expect "xcodebuild/cupertino … ✓ Connected"
-```
-
-Use `--scope local`, not `.mcp.json`: it stays in the project's Claude config, out of the repo, and survives container restarts. That config belongs to the directory `asylum` was started in: starting from another directory (e.g. a parent) gives a separate container without the servers.
+Default without config is `["simulator"]` only. An app with local packages lists all
+workflows it needs; `swift-package` alone drops the simulator tools. Names are
+`XCODEBUILDMCP_*` and `.xcodebuildmcp/` up to 2.7.0; from 2.7.1 the project is
+MobileBuildMCP (`mobilebuildmcp`), so names may change on upgrade.
 
 ## Security
 
-This is a hole in the sandbox (XcodeBuildMCP; Cupertino only reads its docs index). The server runs with the user's full rights on the host.
+This is a hole in the sandbox. Cupertino only reads its docs index; XcodeBuildMCP runs with
+the user's full rights on the host.
 
-- `manage_workflows` and debugging tools are not exposed with the config above (checked with `tools/list`, 2.7.0). But the agent can edit `.xcodebuildmcp/config.yaml` (mounted read-write; it overrides env vars), so the workflow list is not a boundary.
-- If `debugging` gets enabled, `debug_lldb_command` allows `platform shell`, i.e. arbitrary host commands.
-- The port has no auth. Every container and local process can reach it.
+- The allowlist in `~/.asylum/config.yaml` decides which projects get a server; the
+  agent can't change it.
+- The workflow list is not a boundary: the agent can edit `.xcodebuildmcp/config.yaml`
+  (mounted read-write). If `debugging` gets enabled, `debug_lldb_command` allows
+  `platform shell`, i.e. arbitrary host commands. A deny rule
+  (`Edit(.xcodebuildmcp/**)`, `Write(.xcodebuildmcp/**)` in `.claude/settings.local.json`)
+  keeps Claude's file tools away, not its shell.
+- `xcsift_parse_build_log` reads a file by host path; how far it restricts that path is
+  unverified. To block it: deny `mcp__xcodebuild__xcsift_parse_build_log`.
 
-Run the proxy only for trusted projects and stop it afterwards. A real boundary would need an Asylum kit on the host broker with fixed actions.
+List only trusted projects. A real boundary would need fixed actions in the broker.
